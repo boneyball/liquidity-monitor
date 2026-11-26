@@ -162,6 +162,9 @@ function initSim() {
   const price = {}, price0 = {}, vol = {};
   TICKERS.forEach(t => { price0[t] = price[t] = ur(20,400); vol[t] = ur(0.0006,0.0012); });
 
+  const advRnd = mulberry32(777), adv = {};   // average daily volume, in shares
+  TICKERS.forEach(t => { adv[t] = Math.exp(Math.log(150e6) + (Math.log(2e9)-Math.log(150e6))*advRnd()) / price0[t]; });
+
   const clients = CLIENT_NAMES.map((name,i) => {
     const E0 = Math.exp(ur(Math.log(40e6), Math.log(500e6)));
     const vulnerable = i % 6 === 0 || rnd() < 0.2;   // thinly-margined, highly levered
@@ -193,7 +196,7 @@ function initSim() {
     return { id:i, name, E0, pos, mReq: req0/G0, k: (F0+E0)/G0, L0:0, S0:0, limit: F0/u0 };
   });
   clients.forEach(c => c.pos.forEach(p => { const mv = p.shares*price0[p.t]; if (mv>0) c.L0+=mv; else c.S0+=-mv; }));
-  S = { price, price0, vol, clients, hist:{labels:[],gross:[],net:[]}, active:new Map(), lastFire:new Map(), alerts:[], paused:false };
+  S = { price, price0, vol, adv, clients, hist:{labels:[],gross:[],net:[]}, active:new Map(), lastFire:new Map(), alerts:[], paused:false };
 }
 
 function applyShock(sector, pct) { SECTORS[sector].forEach(t => S.price[t] *= (1 - pct/100)); }
@@ -212,16 +215,18 @@ function tickPrices() {
 }
 
 /* ============ Metrics ============ */
+const PARTICIPATION = 0.20;   // trade at most 20% of ADV per day when liquidating
 function clientMetrics(c) {
-  let L=0, Sh=0, maxMv=0;
-  for (const p of c.pos) { const mv = p.shares*S.price[p.t]; if (mv>0) L+=mv; else Sh-=mv; if (Math.abs(mv)>maxMv) maxMv=Math.abs(mv); }
+  let L=0, Sh=0, maxMv=0, liqDays=0;
+  for (const p of c.pos) { const mv = p.shares*S.price[p.t]; if (mv>0) L+=mv; else Sh-=mv; if (Math.abs(mv)>maxMv) maxMv=Math.abs(mv);
+    const d = Math.abs(p.shares) / (PARTICIPATION * S.adv[p.t]); if (d>liqDays) liqDays=d; }
   const gross = L+Sh, net = L-Sh;
   const equity = c.E0 + (L-c.L0) - (Sh-c.S0);
   const req = c.mReq*gross;
   const excess = equity - req;
   const fin = Math.max(0, c.k*gross - equity);
   return { id:c.id, name:c.name, gross, net, netPct: gross? net/gross*100:0, equity, req, excess,
-           excessPct: req? excess/req*100:0, fin, limit:c.limit, usage: fin/c.limit*100, maxName: gross? maxMv/gross*100:0 };
+           excessPct: req? excess/req*100:0, fin, limit:c.limit, usage: fin/c.limit*100, maxName: gross? maxMv/gross*100:0, liqDays };
 }
 function firmMetrics(rows) {
   const gross = rows.reduce((a,r)=>a+r.gross,0), net = rows.reduce((a,r)=>a+r.net,0);
@@ -282,6 +287,7 @@ const COLS = [
   {k:'fin',l:'Financing',f:m=>money(m.fin)},
   {k:'usage',l:'Fin. usage',f:m=>m.usage.toFixed(0)+'%',cls:m=>m.usage>100?'bad':(m.usage>90?'warnc':'')},
   {k:'maxName',l:'Top name',f:m=>m.maxName.toFixed(1)+'%',cls:m=>m.maxName>20?'warnc':''},
+  {k:'liqDays',l:'Days to liq.',f:m=>m.liqDays.toFixed(1)+'d',cls:m=>m.liqDays>5?'bad':(m.liqDays>3?'warnc':'')},
   {k:'alerts',l:'Alerts',f:m=>m.alerts?`<span class="badge c-${m.worst}">${m.alerts}</span>`:'–'},
 ];
 let sortKey='usage', sortDir=-1;
